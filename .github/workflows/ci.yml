@@ -64,7 +64,22 @@ jobs:
           name: model
           path: model
 
+      # Образ публикуется под amd64 (сервер) и arm64 (кластеры на Apple Silicon).
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - uses: docker/setup-buildx-action@v3
+
+      # Версия сервиса: для тега v1.2.0 это 1.2.0, для обычного коммита — main-<хэш>.
+      - name: Версия
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Теги и метки образа
         id: meta
@@ -76,13 +91,14 @@ jobs:
             type=sha,format=short
             type=semver,pattern={{version}}
 
-      - name: Сборка образа
+      - name: Сборка образа для проверки (amd64)
         uses: docker/build-push-action@v6
         with:
           context: .
           load: true
           tags: ${{ env.LOCAL_IMAGE }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
@@ -130,18 +146,29 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Публикуется тот же образ, который только что прошёл проверку.
-      - name: Публикация
+      # Слои amd64 берутся из кэша только что проверенной сборки, arm64 собирается здесь же.
+      - name: Публикация (amd64 и arm64)
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ steps.version.outputs.value }}
+          cache-from: type=gha
+          provenance: false
+
+      - name: Сводка публикации
         if: github.event_name != 'pull_request'
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           {
-            echo "### Опубликованные теги"
-            while IFS= read -r tag; do
-              [ -z "$tag" ] && continue
-              docker tag "$LOCAL_IMAGE" "$tag"
-              docker push "$tag"
-              echo "- \`$tag\`"
-            done <<< "$TAGS"
+            echo "### Опубликовано"
+            echo "Версия сервиса: ${{ steps.version.outputs.value }}"
+            echo '```'
+            echo "$TAGS"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

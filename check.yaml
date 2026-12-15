@@ -1,0 +1,74 @@
+# Описание для проверяющего скрипта ДЗ2.
+# Шаблона у курса не было, поэтому поля названы так, чтобы их смысл читался без пояснений.
+
+# --- Обязательная часть -------------------------------------------------------
+transport: http
+port: 8080                          # порт Service inference и контейнера
+manifests: k8s/                     # манифесты применяются как есть: kubectl apply -n <namespace> -f k8s/
+request: examples/infer-request.json  # пример inference-запроса (POST, Content-Type: application/json)
+
+model_name: bird-species-classifier # значение MODEL_NAME в ConfigMap inference-config
+endpoints:
+  live: /v2/health/live
+  ready: /v2/health/ready
+  server_metadata: /v2                              # {"name", "version", "extensions"}
+  model_metadata: /v2/models/{model_name}           # {"name", "versions", "platform", "inputs", "outputs"}
+  infer: /v2/models/{model_name}/infer
+  models: /v2/models                                # список имён моделей, вне протокола
+
+# Что ожидать в ответе на пример запроса: код 200, outputs[0].name = "logits",
+# outputs[0].shape = [1, 525], в outputs[0].data 525 чисел.
+
+# --- Доп. задание 6: обновление и откат ---------------------------------------
+update:
+  enabled: true
+  deployment: inference
+  container: inference
+  image_v1: ghcr.io/erdenkoas/mlops-hw-bird-classifier:1.1.0   # стоит в Deployment
+  image_v2: ghcr.io/erdenkoas/mlops-hw-bird-classifier:1.2.0   # версия для обновления
+  # Версии различаются полем "version" в ответе GET /v2
+  version_endpoint: /v2
+  version_field: version
+  version_v1: "1.1.0"
+  version_v2: "1.2.0"
+
+# --- Доп. задание 7: HPA -------------------------------------------------------
+hpa:
+  enabled: true
+  name: inference
+  min_replicas: 2
+  max_replicas: 3
+  metric: cpu
+  target_utilization: 60            # процентов от requests.cpu (500m)
+  # Нагрузка: 3 и более параллельных клиента, которые без пауз шлют пример запроса
+  # на http://inference:8080. Один запрос занимает около 0,5 с и целиком загружает ядро.
+  load_clients: 4
+  scale_down_window_seconds: 60     # через минуту после снятия нагрузки реплик снова две
+
+# --- Доп. задание 8: база признаков --------------------------------------------
+features:
+  enabled: true
+  database: redis                   # Deployment и Service feature-db, порт 6379 (k8s/feature-db.yaml)
+  secret: inference-db              # ключи username и password; их читают и база, и сервис
+  secret_keys:
+    username: username              # в сервисе: FEATURE_DB_USERNAME
+    password: password              # в сервисе: FEATURE_DB_PASSWORD, в базе: REDIS_PASSWORD
+  # Запрос, ответ на который зависит от базы: тот же вход, плюс parameters.region
+  request: examples/infer-request-region.json
+  request_without_features: examples/infer-request.json
+  # Признаки региона лежат в хеше features:region:<регион>:
+  # поле — номер класса (0..524), значение — поправка, которую сервис прибавляет
+  # к outputs[0].data[номер класса]. В ответе появляется
+  # "parameters": {"region": "<регион>", "features_applied": <число поправок>}.
+  key: "features:region:antarctica"
+  seeded:                           # что лежит в базе после старта
+    "211": 4.0                      # EMPEROR PENGUIN
+    "221": 2.0                      # FAIRY PENGUIN
+    "226": 2.0                      # FIORDLAND PENGUIN
+  # Как изменить признак и что произойдёт:
+  change_command: >-
+    kubectl exec deploy/feature-db -- sh -c
+    'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning HSET features:region:antarctica 211 10.0'
+  expected_effect: >-
+    outputs[0].data[211] в ответе на request вырастает на 6.0 (было +4.0, стало +10.0
+    относительно ответа на request_without_features); остальные значения не меняются

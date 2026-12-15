@@ -1,0 +1,14 @@
+# Том для файлов модели. Job записывает на него модель один раз,
+# реплики сервиса подключают его только для чтения.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inference-data
+  labels:
+    app: inference
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 256Mi

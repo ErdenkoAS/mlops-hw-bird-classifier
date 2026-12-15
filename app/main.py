@@ -3,6 +3,7 @@
 Спецификация: https://github.com/kserve/open-inference-protocol
 """
 import logging
+import threading
 from math import prod
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -16,7 +17,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import config
+from app import config, features
 from app.errors import ApiError
 from app.model import ModelPool
 from app.schemas import (
@@ -35,15 +36,48 @@ from app.tensors import parse_input
 logger = logging.getLogger("uvicorn.error")
 
 
+def load_model_when_available(state, stop: threading.Event) -> None:
+    """Ждёт файл модели и загружает его. Работает в фоновом потоке.
+
+    Сервис стартует и отвечает на /v2/health/live сразу, а готовым
+    (/v2/health/ready) становится только после загрузки модели. Файла может ещё
+    не быть: в Kubernetes его кладёт на том отдельный Job.
+    """
+    waiting_logged = False
+    while not stop.is_set():
+        path = config.MODEL_PATH
+        if path.is_file():
+            try:
+                pool = ModelPool(path, config.INFERENCE_WORKERS)
+            except Exception:
+                logger.exception("failed to load model from %s, will retry", path)
+            else:
+                if stop.is_set():
+                    pool.close()
+                    return
+                state.model = pool
+                logger.info("model %s loaded from %s, inference processes: %d",
+                            config.MODEL_NAME, path, pool.workers)
+                return
+        elif not waiting_logged:
+            logger.info("waiting for model file %s", path)
+            waiting_logged = True
+        stop.wait(config.MODEL_POLL_SECONDS)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    pool = ModelPool(config.MODEL_PATH, config.INFERENCE_WORKERS)
-    app.state.model = pool
-    logger.info("model %s loaded from %s, inference processes: %d",
-                config.MODEL_NAME, config.MODEL_PATH, pool.workers)
-    yield
     app.state.model = None
-    pool.close()
+    stop = threading.Event()
+    loader = threading.Thread(target=load_model_when_available, args=(app.state, stop),
+                              name="model-loader", daemon=True)
+    loader.start()
+    yield
+    stop.set()
+    loader.join(timeout=60)
+    pool, app.state.model = app.state.model, None
+    if pool is not None:
+        pool.close()
 
 
 app = FastAPI(
@@ -169,15 +203,23 @@ def _infer(request: Request, model_name: str, model_version: Optional[str], body
         if output.name != model.output.name:
             raise ApiError(400, f"unknown output '{output.name}', model has only '{model.output.name}'")
 
+    # Признаки региона читаются до расчёта: если база недоступна, полсекунды не тратятся.
+    region = features.parse_region(body.parameters)
+    bias = features.region_bias(region, model.output.shape[-1]) if region is not None else {}
+
     x = parse_input(body.inputs[0], model.input, config.MAX_BATCH_SIZE, config.INPUT_ABS_LIMIT)
     # nan_to_num — страховка: JSON не умеет передавать NaN и Infinity,
     # а ответ на корректный по сигнатуре запрос обязан сериализоваться.
     logits = np.nan_to_num(model.predict(x))
+    for index, value in bias.items():
+        logits[:, index] += value
+    logits = np.nan_to_num(logits)
 
     return {
         "model_name": config.MODEL_NAME,
         "model_version": config.MODEL_VERSION,
         "id": body.id,
+        "parameters": {"region": region, "features_applied": len(bias)} if region is not None else None,
         "outputs": [
             {
                 "name": model.output.name,

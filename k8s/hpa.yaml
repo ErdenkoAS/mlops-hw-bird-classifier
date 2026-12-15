@@ -1,0 +1,34 @@
+# От двух до трёх реплик по загрузке процессора.
+# Загрузка считается от requests.cpu (500m): под нагрузкой реплика занимает
+# целое ядро, это 200 %, без нагрузки — единицы процентов.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: inference
+  labels:
+    app: inference
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: inference
+  minReplicas: 2
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+    scaleDown:
+      # По умолчанию Kubernetes ждёт 5 минут, прежде чем убрать реплику.
+      # Здесь минута, чтобы возврат к двум репликам было видно быстро.
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 30

@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference
+  labels:
+    app: inference
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: inference
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # при обновлении и откате две готовые реплики есть всегда
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: inference
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: inference
+          # Версия зафиксирована тегом, не latest.
+          image: ghcr.io/erdenkoas/mlops-hw-bird-classifier:1.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: inference-config
+          env:
+            # Один процесс с моделью на реплику: он целиком занимает одно ядро.
+            - name: INFERENCE_WORKERS
+              value: "1"
+            # Учётные данные базы признаков. optional: без Secret сервис стартует
+            # и работает, недоступны только запросы с parameters.region.
+            - name: FEATURE_DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: username
+                  optional: true
+            - name: FEATURE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: password
+                  optional: true
+          resources:
+            requests:
+              cpu: 500m
+              memory: 768Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          # Сервис стартует сразу, а модель загружает в фоне.
+          # live: процесс отвечает. ready: модель загружена, можно слать запросы.
+          startupProbe:
+            httpGet:
+              path: /v2/health/live
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /v2/health/live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: http
+            periodSeconds: 3
+            timeoutSeconds: 3
+            failureThreshold: 2
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: model-data
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: model-data
+          persistentVolumeClaim:
+            claimName: inference-data
+            readOnly: true

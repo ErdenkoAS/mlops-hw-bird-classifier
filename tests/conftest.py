@@ -3,6 +3,8 @@ import os
 # В тестах достаточно одного процесса с моделью: так они стартуют быстрее.
 os.environ.setdefault("INFERENCE_WORKERS", "1")
 
+import time
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +19,11 @@ SHAPE = [3, 260, 260]
 def client():
     # with нужен, чтобы отработал lifespan и модель загрузилась
     with TestClient(app, raise_server_exceptions=False) as test_client:
+        # модель загружается в фоне, ждём готовности
+        deadline = time.monotonic() + 120
+        while test_client.get("/v2/health/ready").status_code != 200:
+            assert time.monotonic() < deadline, "модель не загрузилась за 120 с"
+            time.sleep(0.2)
         yield test_client
 
 

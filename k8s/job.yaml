@@ -1,0 +1,42 @@
+# Загружает модель на том inference-data: скачивает ONNX-файл с Hugging Face
+# (ревизия зафиксирована), сверяет SHA-256, исправляет граф и кладёт результат
+# в MODEL_PATH. Если файл уже на месте, ничего не скачивает.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-download
+  labels:
+    app: inference
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: model-download
+    spec:
+      restartPolicy: OnFailure
+      # Запись на свежий том: права на его корень зависят от провайдера,
+      # поэтому Job работает от root. Сервис читает том от обычного пользователя.
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: model-download
+          image: ghcr.io/erdenkoas/mlops-hw-bird-classifier:1.1.0
+          command: ["python", "-m", "app.download"]
+          envFrom:
+            - configMapRef:
+                name: inference-config
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: model-data
+              mountPath: /models
+      volumes:
+        - name: model-data
+          persistentVolumeClaim:
+            claimName: inference-data

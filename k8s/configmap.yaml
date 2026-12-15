@@ -1,0 +1,16 @@
+# Настройки сервиса. Отсюда и Deployment, и Job берут имя модели и путь к файлу.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inference-config
+  labels:
+    app: inference
+data:
+  # Имя, под которым модель видна в API: /v2/models/<MODEL_NAME>
+  MODEL_NAME: bird-species-classifier
+  # Файл модели на томе inference-data (том смонтирован в /models)
+  MODEL_PATH: /models/bird-species-classifier/model.onnx
+  # Адрес базы признаков (Service feature-db в том же namespace).
+  # Имя пользователя и пароль приходят из Secret inference-db.
+  FEATURE_DB_HOST: feature-db
+  FEATURE_DB_PORT: "6379"

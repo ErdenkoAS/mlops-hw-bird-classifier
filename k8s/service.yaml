@@ -1,0 +1,15 @@
+# Внутри кластера сервис доступен по имени: http://inference:8080
+apiVersion: v1
+kind: Service
+metadata:
+  name: inference
+  labels:
+    app: inference
+spec:
+  type: ClusterIP
+  selector:
+    app: inference
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

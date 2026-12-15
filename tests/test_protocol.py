@@ -20,7 +20,7 @@ def test_server_ready(client):
 def test_server_metadata(client):
     body = client.get("/v2").json()
     assert body["name"] == config.SERVER_NAME
-    assert isinstance(body["version"], str)
+    assert body["version"] == config.SERVER_VERSION
     assert body["extensions"] == []
 
 
