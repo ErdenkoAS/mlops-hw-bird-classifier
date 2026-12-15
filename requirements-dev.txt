@@ -1,0 +1,7 @@
+# Только для разработки и тестов, в образ не попадает.
+-r requirements.txt
+pytest
+httpx
+pillow
+onnxruntime
+schemathesis

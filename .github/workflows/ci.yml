@@ -1,0 +1,147 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LOCAL_IMAGE: bird-species-classifier:ci
+  MAX_IMAGE_BYTES: "1000000000" # лимит задания: образ меньше 1 ГБ
+
+jobs:
+  test:
+    name: Тесты
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Установка зависимостей
+        run: pip install -r requirements.lock pytest httpx onnxruntime
+
+      - name: Загрузка и подготовка модели
+        run: scripts/fetch_model.sh
+
+      - name: Тесты
+        run: python -m pytest -q
+
+      - name: Передача модели в сборку образа
+        uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: model/model_fixed.onnx
+          if-no-files-found: error
+          retention-days: 1
+
+  docker:
+    name: Сборка, проверка и публикация образа
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Модель, прошедшая тесты
+        uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: model
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Теги и метки образа
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=semver,pattern={{version}}
+
+      - name: Сборка образа
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.LOCAL_IMAGE }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+      - name: Запуск контейнера и проверка эндпоинтов
+        run: |
+          docker run --detach --name service --publish 8080:8080 "$LOCAL_IMAGE"
+          python3 scripts/smoke_test.py http://localhost:8080
+
+      - name: Логи контейнера при ошибке
+        if: failure()
+        run: docker logs service || true
+
+      - name: Размер образа и список пакетов
+        run: |
+          size=$(docker image inspect "$LOCAL_IMAGE" --format '{{.Size}}')
+          {
+            echo "### Образ"
+            echo "Размер в распакованном виде: $((size / 1000000)) МБ (лимит $((MAX_IMAGE_BYTES / 1000000)) МБ)"
+            echo
+            echo "Python-пакеты в образе:"
+            echo '```'
+            docker run --rm "$LOCAL_IMAGE" python -c "import importlib.metadata as m; print('\n'.join(sorted(f'{d.metadata[\"Name\"]}=={d.version}' for d in m.distributions())))"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -ge "$MAX_IMAGE_BYTES" ]; then
+            echo "::error::образ занимает $size байт, это больше лимита"
+            exit 1
+          fi
+
+      - name: SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.LOCAL_IMAGE }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          artifact-name: sbom.spdx.json
+          upload-release-assets: false
+
+      - name: Вход в GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Публикуется тот же образ, который только что прошёл проверку.
+      - name: Публикация
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### Опубликованные теги"
+            while IFS= read -r tag; do
+              [ -z "$tag" ] && continue
+              docker tag "$LOCAL_IMAGE" "$tag"
+              docker push "$tag"
+              echo "- \`$tag\`"
+            done <<< "$TAGS"
+          } >> "$GITHUB_STEP_SUMMARY"

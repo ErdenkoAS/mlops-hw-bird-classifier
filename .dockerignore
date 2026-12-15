@@ -1,0 +1,8 @@
+# В контекст сборки попадает только то, что нужно образу.
+*
+!app
+!requirements.lock
+!model
+model/*
+!model/model_fixed.onnx
+**/__pycache__
