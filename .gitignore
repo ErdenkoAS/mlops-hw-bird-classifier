@@ -8,4 +8,5 @@ model/
 *.png
 .DS_Store
 .schemathesis/
-run.sh
+/run.sh
+loadtest/results*/*.html

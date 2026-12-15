@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import config
 from app.errors import ApiError
-from app.model import OnnxModel
+from app.model import ModelPool
 from app.schemas import (
     ErrorResponse,
     InferenceRequest,
@@ -37,10 +37,13 @@ logger = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.model = OnnxModel(config.MODEL_PATH)
-    logger.info("model %s loaded from %s", config.MODEL_NAME, config.MODEL_PATH)
+    pool = ModelPool(config.MODEL_PATH, config.INFERENCE_WORKERS)
+    app.state.model = pool
+    logger.info("model %s loaded from %s, inference processes: %d",
+                config.MODEL_NAME, config.MODEL_PATH, pool.workers)
     yield
     app.state.model = None
+    pool.close()
 
 
 app = FastAPI(
@@ -123,7 +126,7 @@ NOT_FOUND = {404: {"model": ErrorResponse, "description": "Модель или �
 BAD_REQUEST = {400: {"model": ErrorResponse, "description": "Некорректный запрос"}}
 
 
-def _get_model(request: Request, model_name: str, model_version: Optional[str]) -> OnnxModel:
+def _get_model(request: Request, model_name: str, model_version: Optional[str]) -> ModelPool:
     if model_name != config.MODEL_NAME:
         raise ApiError(404, f"model '{model_name}' not found")
     if model_version is not None and model_version != config.MODEL_VERSION:
@@ -235,7 +238,7 @@ async def model_version_ready(request: Request, model_name: ModelName, model_ver
 
 
 # Обработчики инференса объявлены через def, а не async def: FastAPI выполняет их
-# в пуле потоков, и расчёт на 0,5 с не блокирует health-эндпоинты.
+# в пуле потоков, и ожидание расчёта не блокирует health-эндпоинты.
 
 @app.post("/v2/models/{model_name}/infer", response_model=InferenceResponse, response_model_exclude_none=True,
           responses={**BAD_REQUEST, **NOT_FOUND}, tags=["inference"])
@@ -256,7 +259,7 @@ def model_version_infer(request: Request, model_name: ModelName, model_version: 
 FP32_MAX = float(np.finfo(np.float32).max)
 
 
-def _narrow_to_model(schemas: dict, model: OnnxModel) -> None:
+def _narrow_to_model(schemas: dict, model: ModelPool) -> None:
     rest = model.input.shape[1:]
     per_item = prod(rest)
     max_batch = config.MAX_BATCH_SIZE

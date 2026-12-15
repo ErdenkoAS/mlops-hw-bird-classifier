@@ -1,0 +1,12 @@
+date: 2026-12-15 19:44:10 +0300
+image: bird:local
+image_id: sha256:99ebd2a84fd977cc5d47935a0194f660ab10a1434958c37e109f64f20ff6f305
+image_arch: linux/arm64
+container_limits: cpus=4 memory=16g
+host_cpu: Apple M4 Pro
+host_os: Darwin 25.6.0 arm64
+docker_cpus: 12
+docker_memory_bytes: 16745562112
+docker_version: 29.7.2
+locust: locust 2.48.0 from /Users/alex_erdenko/Desktop/ВШЭ/Учеба/Магистратура_ПМИ/2 курс/MLOps/hw1/.venv/lib/python3.14/site-packages/locust (Python 3.14.7)
+stages: 1 2 4 8 16 x 60s, soak: 4 x 180s

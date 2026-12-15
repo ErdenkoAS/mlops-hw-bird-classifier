@@ -1,3 +1,8 @@
+import os
+
+# В тестах достаточно одного процесса с моделью: так они стартуют быстрее.
+os.environ.setdefault("INFERENCE_WORKERS", "1")
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient

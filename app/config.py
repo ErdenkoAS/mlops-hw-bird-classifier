@@ -11,6 +11,11 @@ MODEL_NAME = os.getenv("MODEL_NAME", "bird-species-classifier")
 MODEL_VERSION = os.getenv("MODEL_VERSION", "1")
 MODEL_PATH = Path(os.getenv("MODEL_PATH", ROOT / "model" / "model_fixed.onnx"))
 
+# Число процессов, в которых считается модель: по одному на ядро.
+# В образе задано явно (4 ядра проверяющего сервера): внутри контейнера
+# os.cpu_count() показывает ядра хоста, а не лимит контейнера.
+INFERENCE_WORKERS = max(1, int(os.getenv("INFERENCE_WORKERS", str(min(4, os.cpu_count() or 1)))))
+
 # По умолчанию батч фиксирован и равен 1: метаданные объявляют вход [1, 3, 260, 260],
 # и любой запрос, составленный строго по сигнатуре, сервис обязан принять.
 # При MAX_BATCH_SIZE > 1 первая размерность объявляется переменной (-1),
